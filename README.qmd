@@ -1,0 +1,339 @@
+---
+title: "Does the NFL Combine Matter?"
+subtitle: "Combine results, draft position, and early NFL careers (2023–2025 draft classes)"
+author: "Luke Dolan"
+format:
+  gfm:
+    output-file: README.md
+  html:
+    toc: true
+    toc-location: left
+    theme: flatly
+    highlight-style: github
+    self-contained: true
+jupyter: python3
+---
+
+## The Question
+
+Every spring, NFL prospects compete in and complete various drills at the NFL Combine. Teams spend a lot of time on these numbers and movements, so I wanted to see how much they really matter for what happens in the NFL. My main questions are:
+
+1.  How do Combine results differ by position?
+2.  Do drafted players test better than undrafted players?
+3.  Does draft position or Combine athleticism line up with how much a player starts in the NFL?
+
+## The Data
+
+The data comes from the [2027 NFL Big Data Bowl](https://www.kaggle.com/competitions/nfl-big-data-bowl-2027) on Kaggle. I used three of the smaller files, which are saved in the `data` folder of this repository:
+
+-   `players.csv`: one row per player with name, position, birth date, college, and draft info
+-   `combine_results.csv`: each player's Combine measurements and drill results
+-   `player_career_successes.csv`: career games, starts, snaps, and honors
+
+All three files cover the same 510 players from the 2023, 2024, and 2025 draft classes.
+
+```{python}
+#| include: false
+import pandas as pd
+pd.set_option("display.notebook_repr_html", False)
+pd.set_option("display.width", 200)
+```
+
+## Read
+
+Below, I load pandas, seaborn, and matplotlib, then read in the three files and check their shapes.
+
+```{python}
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+players = pd.read_csv("data/players.csv")
+combine = pd.read_csv("data/combine_results.csv")
+careers = pd.read_csv("data/player_career_successes.csv")
+
+print(players.shape)
+print(combine.shape)
+print(careers.shape)
+```
+
+```{python}
+players.head()
+```
+
+```{python}
+combine.head()
+```
+
+```{python}
+careers.head()
+```
+
+All three files have an `nfl_id` column, which is the key I'll merge on.
+
+## Merge
+
+I'm using left joins with `players` as my focal data, then merging the Combine and career data into it. `players` and `combine` share both `nfl_id` and `draft_year`, so I merge on both to avoid a duplicate `draft_year` column.
+
+```{python}
+nfl = pd.merge(
+  left = players,
+  right = combine,
+  on = ["nfl_id", "draft_year"],
+  how = "left"
+)
+
+nfl = pd.merge(
+  left = nfl,
+  right = careers,
+  on = "nfl_id",
+  how = "left"
+)
+
+nfl.shape
+```
+
+There are still 510 rows after merging, so no player got duplicated.
+
+## Clean and Create New Variables
+
+### Missing values
+
+Checking which columns have missing values:
+
+```{python}
+nfl.isna().sum()[nfl.isna().sum() > 0]
+```
+
+Two kinds of missing values show up:
+
+-   **Draft columns:** 127 players have no draft round because they went undrafted. That's real information, not bad data, so I make a `drafted` column instead of dropping them.
+-   **Drill columns:** a lot of players skip some drills (especially the three cone, short shuttle, and bench). I leave those as missing, since pandas skips missing values when it calculates means.
+
+```{python}
+nfl["drafted"] = nfl["draft_round"].notna()
+
+nfl["draft_status"] = "Undrafted"
+nfl.loc[nfl["drafted"], "draft_status"] = "Drafted"
+
+nfl["draft_status"].value_counts()
+```
+
+### Dates: age at the draft
+
+`birth_date` is read in as text, so I convert it with `pd.to_datetime()`. Then I calculate each player's age in the year they were drafted.
+
+```{python}
+nfl["birth_date"] = pd.to_datetime(nfl["birth_date"])
+
+nfl["age_at_draft"] = nfl["draft_year"] - nfl["birth_date"].dt.year
+
+nfl["age_at_draft"].describe().round(1)
+```
+
+### Strings: cleaning up conference names
+
+Every conference name ends in "Conference" (for example, "Southeastern Conference"), so I remove that word to make the tables easier to read.
+
+```{python}
+nfl["conference"] = nfl["college_conference"].str.replace(" Conference", "")
+
+nfl["conference"].value_counts().head(8)
+```
+
+The SEC sent the most players by a wide margin, followed by the Big Ten and the ACC.
+
+### Starts per season
+
+A player from the 2023 class has had three seasons to start games, while a 2025 rookie has only had one. To compare them fairly, I divide career starts by the number of seasons each player has had (2026 minus their draft year).
+
+```{python}
+nfl["seasons"] = 2026 - nfl["draft_year"]
+
+nfl["starts_per_season"] = nfl["career_games_started"] / nfl["seasons"]
+
+nfl[["display_name", "draft_year", "career_games_started", "starts_per_season"]].head()
+```
+
+## Subset
+
+Who ran the fastest 40-yard dash? `idxmax()` and `idxmin()` give the row of the highest and lowest value, and since a lower 40 time is faster, I use `idxmin()`.
+
+```{python}
+nfl.loc[nfl["forty"].idxmin(), ["display_name", "nfl_position", "forty", "draft_round"]]
+```
+
+Which players were both elite athletes (NGS athleticism score of 85 or higher) and full-time starters (13+ starts per season)?
+
+```{python}
+nfl.query("ngs_athleticism_score >= 85 and starts_per_season >= 13")[
+  ["display_name", "nfl_position", "ngs_athleticism_score", "draft_overall_pick", "starts_per_season"]
+]
+```
+
+## Summarize
+
+### Combine results by position
+
+Below, I group by Combine position and use `.agg()` to get the average height, weight, 40 time, and athleticism score for each group, plus a count of players.
+
+```{python}
+position_summary = (
+  nfl
+  .groupby("combine_position", as_index = False)
+  .agg(players = ("nfl_id", "count"),
+       avg_height = ("combine_height", "mean"),
+       avg_weight = ("combine_weight", "mean"),
+       avg_forty = ("forty", "mean"),
+       avg_athleticism = ("ngs_athleticism_score", "mean"))
+  .sort_values("avg_forty")
+  .round(2)
+)
+
+position_summary
+```
+
+As you'd expect, defensive backs and wide receivers are the fastest, and offensive linemen are the heaviest and slowest.
+
+### Drafted vs. undrafted
+
+```{python}
+nfl.groupby("draft_status")[["forty", "vertical", "broad_jump", "ngs_athleticism_score", "starts_per_season"]].mean().round(2)
+```
+
+Drafted players ran faster, jumped higher and farther, and had higher athleticism scores. They also started far more games per season.
+
+### Starts by draft round
+
+```{python}
+nfl.groupby("draft_round")["starts_per_season"].agg(["count", "mean"]).round(2)
+```
+
+Starts per season drop steadily with each round. First-rounders start about 12 games a season, while seventh-rounders start less than one.
+
+## Reshape
+
+### Melting the drills to long format
+
+The drill results are in wide format, with one column per drill. Melting them into one `drill` column and one `result` column lets me summarize every drill at once with a single `groupby`.
+
+```{python}
+drills = nfl.melt(
+  id_vars = ["nfl_id", "combine_position"],
+  value_vars = ["forty", "ten_yd_split", "vertical", "broad_jump", "bench_reps"],
+  var_name = "drill",
+  value_name = "result"
+)
+
+drills.head()
+```
+
+```{python}
+drills.groupby("drill")["result"].agg(["count", "mean", "min", "max"]).round(2)
+```
+
+The count column shows how many players skipped drills. The 40 was run by 424 of the 510 players, but bench press was done by fewer than 200.
+
+### Pivot table: draft round by position
+
+`pivot_table()` counts how many players at each position went in each round.
+
+```{python}
+round_by_position = nfl.pivot_table(
+  index = "draft_round",
+  columns = "combine_position",
+  values = "nfl_id",
+  aggfunc = "count"
+)
+
+round_by_position
+```
+
+## Iteration
+
+To see which Combine numbers relate most to NFL starts, I loop over each measurement and store its correlation with starts per season. Following what we did in class, I pre-allocate the results data frame first and then fill it in.
+
+```{python}
+measures = ["forty", "ten_yd_split", "vertical", "broad_jump", "bench_reps",
+            "combine_weight", "ngs_athleticism_score", "ngs_final_score", "draft_overall_pick"]
+
+corr_results = pd.DataFrame({
+  "measure": measures,
+  "correlation": [None] * len(measures)
+})
+
+for measure in measures:
+  corr = nfl[measure].corr(nfl["starts_per_season"])
+  corr_results.loc[corr_results["measure"] == measure, "correlation"] = round(corr, 3)
+
+corr_results.sort_values("correlation")
+```
+
+Draft pick has the strongest relationship by far: the later a player is picked, the fewer games he starts. NGS final score, which blends athleticism with college production, comes next. The individual drills have only weak relationships with starting.
+
+## Visualize
+
+### 1. 40-yard dash times by position
+
+Same approach as Homework 2: `.hist()` with `by` gives each position its own panel.
+
+```{python}
+nfl.hist(
+  column = "forty", by = "combine_position", bins = 15,
+  figsize = (12, 8), sharex = True
+)
+plt.show()
+```
+
+Each position group has its own speed range. Defensive backs and receivers are mostly in the 4.3s and 4.4s, while offensive linemen are mostly in the 5s.
+
+### 2. Weight vs. 40 time, colored by position
+
+```{python}
+plt.figure(figsize = (10, 6))
+
+sns.scatterplot(data = nfl, x = "combine_weight", y = "forty",
+                hue = "combine_position", s = 60)
+
+plt.title("Combine Weight vs. 40-Yard Dash Time by Position")
+plt.xlabel("Weight (lbs)")
+plt.ylabel("40-Yard Dash (seconds)")
+plt.legend(title = "Position", bbox_to_anchor = (1.02, 1), loc = "upper left")
+
+plt.show()
+```
+
+Heavier players run slower, and the positions form clear clusters. It also shows which players are unusually fast for their size, like the defensive linemen who sit lower than the rest of their group.
+
+### 3. Draft pick vs. starts per season
+
+```{python}
+nfl.plot.scatter(x = "draft_overall_pick", y = "starts_per_season", alpha = 0.4,
+                 title = "Draft Pick vs. Starts per Season")
+plt.xlabel("Overall Draft Pick")
+plt.ylabel("Starts per Season")
+plt.show()
+```
+
+Early picks are spread across the top of the chart, and starts thin out as picks get later. There are still some late-round picks who became regular starters.
+
+### 4. Athleticism score vs. starts per season
+
+```{python}
+sns.regplot(data = nfl, x = "ngs_athleticism_score", y = "starts_per_season")
+
+plt.title("NGS Athleticism Score vs. Starts per Season")
+plt.xlabel("NGS Athleticism Score")
+plt.ylabel("Starts per Season")
+plt.show()
+```
+
+The trend line slopes up, so more athletic players do start a little more, but the points are widely scattered. Athleticism by itself doesn't predict who becomes a starter.
+
+## Conclusion
+
+-   **Position:** Combine results depend heavily on position, so a player's numbers only mean something compared with others at his position.
+-   **Drafted vs. undrafted:** drafted players test better on average in every drill, so teams clearly use the Combine.
+-   **Starting in the NFL:** draft position lines up with starts per season much more strongly than any single Combine drill. Athleticism helps, but it's only one part of what makes a starter.
+
+**Limitations:** these draft classes are recent, so careers are short (only one season for the 2025 class), and many players skipped drills. With more seasons of data, it would be interesting to see whether the late-round starters keep it up.
